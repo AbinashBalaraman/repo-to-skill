@@ -51,8 +51,9 @@ r2s standins                          # list stand-ins; which can actually run h
 r2s extract ./some-repo               # profile + extract a draft inventory
 r2s extract --url https://github.com/owner/repo --sha <commit> --out ./out
 
+r2s preview out/inventory.json --profile bare       # validate and list files without installing
 r2s convert out/inventory.json --profile bare       # route against one harness
-r2s convert out/inventory.json --all                # route against every profile
+r2s convert out/inventory.json --all --reports-dir ./reports  # one JSON file per harness
 r2s convert out/inventory.json --profile bare --emit ./skills   # write a skill package
 
 r2s run out/report.json --all --out ./artifacts     # execute the stand-in-backed steps
@@ -68,6 +69,53 @@ r2s digest out/inventory.draft.json   # T4: the summary to hand to your own mode
 `extract` writes `inventory.draft.json` and `inventory.review.md`. Review the draft, edit it into `inventory.json`, then `convert`. `convert --emit` writes the skill package; `run` then executes it.
 
 **The router consumes a reviewed inventory, never a draft.** `extract` is a first-class command rather than a hidden stage precisely so review stays a step you can take.
+
+### Refresh a reviewed project
+
+Use `--url` with a full commit ID to scan a historical revision; a short ID works
+only if the shallow clone already contains it. With or without a pin, a Git
+extraction records the actual checked-out commit and discards its temporary
+clone. For a local directory, r2s reads the working files, **including local
+edits**; the recorded HEAD identifies the checkout, not a hash of those files.
+Local extraction doesn't accept `--sha`. Put output outside the scanned root,
+or in a dedicated subfolder, which is excluded from the scan.
+
+Copy the draft to `inventory.json`, inspect and correct its operations, and set
+`inventory_status` to `reviewed` only when the review is complete. **Leave
+`review_baseline` unchanged.** When extracting back into the same output
+directory, r2s compares the new observations to those original observations,
+not to the reviewer's edits. It carries edits forward only for operations
+whose entire extracted record and source identity still match; it lists new,
+changed and removed operations for the next review. The output is always a new
+draft. A legacy inventory without a baseline, a different local directory, or
+a different remote URL/subdirectory starts a fresh review. The original
+`inventory.json` is never overwritten by extraction.
+
+### Try a conversion without installing a skill
+
+From a checkout, this example uses the bundled reviewed inventory. It does not
+clone a repository, contact a model, or run any generated operation:
+
+```bash
+r2s preview fixtures/agent-system/youtube-automation/expected/inventory.json --profile bare
+```
+
+The preview shows the bindings, gates, and a SHA-256 and byte count for each file.
+Add `--json` for the stable `r2s.preview.v1` manifest. Repeating it with the same
+inventory, converter and profile gives the same manifest. Preview renders into a
+private temporary directory and removes it on exit; it never installs a skill.
+A draft is refused unless you explicitly pass `--accept-unreviewed`; the preview
+doesn't change the inventory or approve any operation.
+
+To keep those files, run `r2s convert <inventory> --profile bare --emit ./skills`.
+The emitter checks the staged files for the package format, profile declaration,
+and credential-shaped strings **before** moving the package into place. An
+existing destination skill is never updated in place; choose a new output
+directory to compare versions. The scanner recognizes patterns, not all secrets.
+Large inventories get a short main skill and complete operation, gate and stop tables in the linked reference files. Review source metadata and evidence before sharing; use a plain source URL without
+embedded credentials, query parameters, or fragments.
+
+See the [conversion workflow audit](docs/conversion-audit.md) for the trust boundaries, evidence, and remaining limits.
 
 ## How extraction works
 
@@ -132,7 +180,7 @@ From the `agent-system` fixture:
 └── scripts/                      the stand-in scripts this skill actually needs, and no others
 ```
 
-Conforms to `agentskills.io/specification`: `name` 1–64 chars kebab-case matching the folder, `description` 1–1024 chars, optional `license` / `compatibility` (≤500) / `metadata` (string→string) / `allowed-tools`. Body under 500 lines and ~5000 tokens; references one level deep. Validate with `skills-ref validate`, or with `r2s convert --emit` itself, which runs the spec check and the secret scan on what it just wrote.
+Targets the [Agent Skills specification](https://agentskills.io/specification): `name` 1–64 chars kebab-case matching the folder, `description` 1–1024 chars, optional `license` / `compatibility` (≤500) / `metadata` (string→string) / `allowed-tools`. Body under 500 lines and ~5000 tokens; references one level deep. Validate with `skills-ref validate`, or with `r2s convert --emit` itself, which runs the spec check and the secret scan on what it just wrote.
 
 **The skill declares its own capability profile at the top of `SKILL.md`.** A skill that does not state its assumptions cannot fail loudly, so it fails silently.
 

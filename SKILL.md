@@ -78,13 +78,15 @@ extracted inventory is true. Check for the things extraction cannot know:
 
 Then edit `inventory.draft.json` into `inventory.json` and set
 `"inventory_status": "reviewed"`. Keep the draft; it is the record of what the
-converter said before you changed it.
+converter said before you changed it. Keep its `review_baseline` unchanged so a
+later extraction can detect evidence or behavior changes, even at the same line number.
 
 ### 3. Convert — route the reviewed inventory
 
 ```bash
 r2s convert r2s-out/inventory.json --profile bare     # one harness
-r2s convert r2s-out/inventory.json --all              # every profile
+r2s convert r2s-out/inventory.json --all --reports-dir r2s-out/reports # one report per profile
+r2s preview r2s-out/inventory.json --profile bare      # validates without installing
 r2s convert r2s-out/inventory.json --profile bare --json-out r2s-out/report.json
 ```
 

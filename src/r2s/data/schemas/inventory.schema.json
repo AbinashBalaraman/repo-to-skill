@@ -23,6 +23,18 @@
     },
 
     "repo_class": { "enum": ["library", "cli-tool", "service-app", "agent-system", "infra-config", "unknown"] },
+    "review_baseline": {
+      "type": "object",
+      "description": "Optional extractor-owned observations used to refresh human decisions. Not an approval.",
+      "required": ["version", "source_key", "operations"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {"const": 1},
+        "source_key": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "operations": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+      }
+    },
+    "diagnostics": {"type": "object", "description": "Extractor observations and tracing limits; not executable instructions."},
     "repo_class_confidence": { "enum": ["high", "medium", "low"] },
 
     "profile": {

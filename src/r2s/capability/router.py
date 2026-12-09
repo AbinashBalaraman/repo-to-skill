@@ -94,6 +94,7 @@ def resolve(operations, profile, vocab, standins):
                 "optional": bool(operation.get("optional", False)),
                 "deterministic": bool(operation.get("deterministic", False)),
                 "confidence": operation.get("confidence"),
+                "gate_confidence": operation.get("gate_confidence"),
                 "binding": binding,
                 "gates": gates,
                 "deferred_gates": deferred,

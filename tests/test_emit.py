@@ -239,14 +239,14 @@ class TestNameGeneration(unittest.TestCase):
         inventory = load_json(YOUTUBE)
         for pid, profile in self.profiles.items():
             with self.subTest(profile=pid):
-                name = skill_md._skill_name_from(profile, inventory)
+                name = skill_md.package_name(inventory, profile)
                 self.assertLessEqual(len(name), config.NAME_MAX_CHARS)
                 self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
     def test_local_source_without_a_url_still_names(self):
         inventory = load_json(YOUTUBE)
         inventory["source"] = {"kind": "local"}
-        name = skill_md._skill_name_from(self.profiles["bare"], inventory)
+        name = skill_md.package_name(inventory, self.profiles["bare"])
         self.assertTrue(name)
         self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
 

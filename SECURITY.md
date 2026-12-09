@@ -81,9 +81,9 @@ block nor a reason it cannot run, all fail at load rather than at the point of u
 Stated plainly, because a security policy that overstates its coverage is worse than one
 that admits limits.
 
-- **The L3 secret scanner detects; it does not prevent.** `r2s scan <skill-dir>` and the
+- **The L3 secret scanner is a pattern-based publication check, not a guarantee.** `r2s scan <skill-dir>` and the
   L3 eval layer check an emitted package for credential-shaped strings, and the emitter
-  runs the scan on what it just wrote. The controls that *prevent* leakage are upstream:
+  scans the private staging area before moving a package into its final path. The controls that *prevent* leakage are upstream:
   credential files are never read, and raw repository text is never carried into
   evidence.
 - **Redaction and detection are both pattern-based.** An unusual credential format will

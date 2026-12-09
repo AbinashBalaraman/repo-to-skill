@@ -6,6 +6,10 @@ alphabetically: low confidence first, then gates, then the rest. A reviewer who 
 only the top of this file has seen the parts most likely to be wrong.
 """
 
+import hashlib
+import json
+from pathlib import Path
+
 ATTENTION_ORDER = {"low": 0, "medium": 1, "high": 2, None: 3}
 
 
@@ -112,41 +116,52 @@ def build_review(draft, warnings=None):
     return "\n".join(lines)
 
 
-def merge_reviewed(draft, previous):
-    """Re-extraction merge. Reviewed decisions win unless their evidence changed.
+def _fingerprint(value):
+    payload = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
-    `previous` is a reviewed inventory. An operation present in both is kept as
-    reviewed unless the draft's evidence for it differs, in which case the draft
-    wins and the change is reported.
+
+def stamp_baseline(draft, root, scanned_root):
+    """Keep an opaque source identity and hashes of the unedited extraction.
+
+    Local source identity uses the directory, not a Git origin shared by several
+    checkouts. Remote clones are temporary, so use their URL and requested package.
+    Hashes are change detectors, not signatures or reviewer authentication.
     """
-    if not previous:
-        return draft, []
+    source = draft["source"]
+    identity = source["url"] if source["kind"] == "git" else str(Path(root).resolve())
+    subdir = Path(scanned_root).relative_to(Path(root).resolve()).as_posix()
+    draft["review_baseline"] = {
+        "version": 1,
+        "source_key": _fingerprint([source["kind"], identity, subdir]),
+        "operations": {op["id"]: _fingerprint(op) for op in draft["operations"]},
+    }
 
+
+def merge_reviewed(draft, previous):
+    """Carry forward human edits only when the source and extracted facts still match."""
+    baseline = draft.get("review_baseline") or {}
+    old = previous.get("review_baseline") or {}
+    if (
+        previous.get("inventory_status") != "reviewed"
+        or not isinstance(old, dict)
+        or old.get("version") != 1
+        or not baseline.get("source_key")
+        or old.get("source_key") != baseline["source_key"]
+        or not isinstance(old.get("operations"), dict)
+    ):
+        return draft, ["No matching reviewed baseline; review this extraction from scratch."]
+
+    previous_ops = {op["id"]: op for op in previous["operations"]}
+    new_ids = set(baseline["operations"])
     changes = []
-    old_by_id = {op["id"]: op for op in previous.get("operations", [])}
     merged = []
-
     for operation in draft["operations"]:
-        old = old_by_id.get(operation["id"])
-        if old is None:
-            changes.append(f"new: {operation['id']}")
-            merged.append(operation)
-            continue
-
-        old_evidence = {e.get("loc") for e in old.get("evidence", [])}
-        new_evidence = {e.get("loc") for e in operation.get("evidence", [])}
-        if old_evidence == new_evidence:
-            kept = dict(old)
-            kept["confidence"] = old.get("confidence", operation["confidence"])
-            merged.append(kept)
+        key = operation["id"]
+        if key in previous_ops and old["operations"].get(key) == baseline["operations"][key]:
+            merged.append(previous_ops[key])
         else:
-            changes.append(f"evidence changed, draft wins: {operation['id']}")
             merged.append(operation)
-
-    for op_id in old_by_id:
-        if op_id not in {op["id"] for op in draft["operations"]}:
-            changes.append(f"disappeared from the repo: {op_id}")
-
-    draft = dict(draft)
-    draft["operations"] = merged
-    return draft, changes
+            changes.append(f"{'changed; review again' if key in previous_ops else 'new'}: {key}")
+    changes.extend(f"removed: {key}" for key in sorted(previous_ops.keys() - new_ids))
+    return {**draft, "inventory_status": "draft", "operations": merged}, changes

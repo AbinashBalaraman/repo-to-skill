@@ -21,12 +21,16 @@ Design constraints that shape everything here:
   skills across revisions.
 """
 
+import hashlib
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from .. import config
 from ..capability import invariants, router
 from ..capability import report as report_mod
-from ..util.io import slugify
+from ..source.local import safe_metadata_url
+from ..util.io import write_text
+from ..validate import schema, secrets, spec
 from . import references as references_mod
 from . import skill_md
 
@@ -35,14 +39,83 @@ class EmitError(Exception):
     pass
 
 
-def emit_skill(inventory, profile, out_dir, vocab, standins, accept_unreviewed=False):
-    """Write a skill package. Returns (skill_dir, report_dict, warnings).
+@contextmanager
+def _staged(inventory, profile, vocab, standins, accept_unreviewed=False, parent=None):
+    """Build and check the exact bytes for both preview and installation."""
+    if schema.validate_inventory(inventory, vocab, standins):
+        raise EmitError("invalid inventory; run `r2s validate` for details")
+    url = inventory["source"].get("url") or ""
+    if not safe_metadata_url(url):
+        raise EmitError(
+            "use a plain source URL without credentials, query, fragment or control characters"
+        )
+    with TemporaryDirectory(prefix=".r2s-", dir=parent) as temporary:
+        skill_dir, report, warnings = _render_package(
+            inventory, profile, Path(temporary), vocab, standins, accept_unreviewed
+        )
+        # Check for credentials before reporting other diagnostics. Do not echo
+        # the line, its neighbours, or any repository-supplied text.
+        findings = secrets.scan_directory(skill_dir, strict=True)
+        if findings:
+            first = findings[0]
+            raise EmitError(
+                f"secret scan found {len(findings)} possible credential(s); "
+                f"first: {first.path}:{first.line} ({first.kind}). No package installed."
+            )
+        failures = spec.validate_skill(skill_dir)
+        failures += spec.validate_profile_declaration(
+            (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        )
+        if failures:
+            raise EmitError("package validation failed: " + "; ".join(failures))
+        yield skill_dir, report, warnings
 
-    Refuses to emit from a draft inventory unless `accept_unreviewed` is set. The router
-    consumes a reviewed inventory by design, and that refusal is a feature: an
-    unreviewed inventory has unconfirmed operations, and a skill built on unconfirmed
-    operations is confidently wrong rather than visibly incomplete.
-    """
+
+def emit_skill(inventory, profile, out_dir, vocab, standins, accept_unreviewed=False):
+    """Install a validated package by a same-filesystem rename, never a partial copy."""
+    parent = Path(out_dir)
+    parent.mkdir(parents=True, exist_ok=True)
+    with _staged(inventory, profile, vocab, standins, accept_unreviewed, parent) as result:
+        staged, report, warnings = result
+        destination = parent / staged.name
+        if destination.is_symlink() or destination.exists():
+            raise EmitError(
+                f"destination already exists; choose a new output directory: {destination}"
+            )
+        # Once staged, only this rename makes the package visible to a harness.
+        staged.rename(destination)
+        return destination, report, warnings
+
+
+def preview_skill(inventory, profile, vocab, standins, accept_unreviewed=False):
+    """Return a reproducible manifest, not the contents of repo-derived evidence."""
+    with _staged(inventory, profile, vocab, standins, accept_unreviewed) as result:
+        staged, report, _ = result
+        files = []
+        for path in sorted(staged.rglob("*"), key=lambda p: p.relative_to(staged).as_posix()):
+            if path.is_file():
+                data = path.read_bytes()
+                files.append(
+                    {
+                        "path": path.relative_to(staged).as_posix(),
+                        "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                )
+        return {
+            "format": "r2s.preview.v1",
+            "skill": staged.name,
+            "profile": profile.id,
+            "inventory_status": report["inventory_status"],
+            "operations": report["summary"]["operations"],
+            "bindings": report["summary"]["bindings"],
+            "gates": report["summary"]["gates"],
+            "deferred_gates": report["summary"]["deferred_gates"],
+            "files": files,
+        }
+
+
+def _render_package(inventory, profile, out_dir, vocab, standins, accept_unreviewed):
     status = inventory.get("inventory_status")
     warnings = []
 
@@ -80,15 +153,13 @@ def emit_skill(inventory, profile, out_dir, vocab, standins, accept_unreviewed=F
             + "\n  ".join(invariant_failures)
         )
 
-    skill_name = _skill_name(inventory, profile)
+    skill_name = skill_md.package_name(inventory, profile)
     skill_dir = Path(out_dir) / skill_name
-    if skill_dir.exists() and any(skill_dir.iterdir()):
-        raise EmitError(f"output directory already exists and is not empty: {skill_dir}")
 
     (skill_dir / "references").mkdir(parents=True, exist_ok=True)
 
     frontmatter, body = skill_md.render(inventory, profile, rows, summary, warnings)
-    (skill_dir / "SKILL.md").write_text(frontmatter + "\n\n" + body + "\n", encoding="utf-8")
+    write_text(skill_dir / "SKILL.md", frontmatter + "\n\n" + body + "\n")
 
     references_mod.write_all(
         skill_dir / "references", inventory, profile, rows, summary, questions, standins
@@ -101,23 +172,3 @@ def emit_skill(inventory, profile, out_dir, vocab, standins, accept_unreviewed=F
 
     built = report_mod.build_report(inventory, profile, rows, summary, invariant_failures, warnings)
     return skill_dir, built, warnings
-
-
-def _skill_name(inventory, profile):
-    """Kebab-case name matching the folder, derived from the source.
-
-    Must equal the folder name -- the spec requires it, and `validate/spec.py` enforces
-    it. The harness is part of the name because the same repo resolves differently per
-    harness, and two skills for one repo would otherwise collide.
-    """
-    source = inventory.get("source") or {}
-    url = source.get("url") or ""
-    if url:
-        stem = url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
-    else:
-        stem = "repo"
-
-    base = slugify(f"{stem}-skill")[:40].strip("-") or "repo-skill"
-    profile_part = slugify(profile.id)[:16].strip("-")
-    name = f"{base}-{profile_part}" if profile_part else base
-    return name[: config.NAME_MAX_CHARS].strip("-")

@@ -91,13 +91,16 @@ def _resolve_subdir(root, subdir):
     return candidate
 
 
-def build_snapshot(root, subdir=None):
+def build_snapshot(root, subdir=None, exclude_dir=None):
     """Walk a directory, applying ignore rules and hard caps incrementally."""
     root = Path(root).resolve()
     if not root.is_dir():
         raise ValueError(f"not a directory: {root}")
 
     root = _resolve_subdir(root, subdir)
+    excluded = Path(exclude_dir).resolve() if exclude_dir is not None else None
+    if excluded == root:
+        raise ValueError("output directory must not be the scanned repository itself")
 
     files = []
     total_bytes = 0
@@ -108,7 +111,9 @@ def build_snapshot(root, subdir=None):
 
     for current, dirnames, filenames in os.walk(root, followlinks=False):
         # Prune ignored directories in place so os.walk never descends into them.
-        dirnames[:] = sorted(d for d in dirnames if d not in config.IGNORE_DIRS)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in config.IGNORE_DIRS and Path(current) / d != excluded
+        )
 
         if time.monotonic() > deadline:
             truncated, reason = True, f"hit time cap ({config.MAX_SECONDS}s)"

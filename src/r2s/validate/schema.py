@@ -60,15 +60,26 @@ def validate_inventory(inventory, vocab, standins):
     """Return a list of failure strings. Empty means valid."""
     failures = []
 
+    if not isinstance(inventory, dict):
+        return ["inventory must be an object"]
     for key in TOP_REQUIRED:
         if key not in inventory:
             failures.append(f"missing top-level field: {key}")
     if failures:
         return failures
 
-    if inventory["repo_class"] not in REPO_CLASSES:
+    source = inventory["source"]
+    if not isinstance(source, dict) or source.get("kind") not in ("local", "git"):
+        failures.append("source must be an object with kind local or git")
+    elif any(source.get(k) is not None and not isinstance(source[k], str) for k in ("url", "sha")):
+        failures.append("source URL and SHA must be strings or null")
+
+    if not isinstance(inventory["repo_class"], str) or inventory["repo_class"] not in REPO_CLASSES:
         failures.append(f"unknown repo_class: {inventory['repo_class']!r}")
-    if inventory["inventory_status"] not in STATUSES:
+    if (
+        not isinstance(inventory["inventory_status"], str)
+        or inventory["inventory_status"] not in STATUSES
+    ):
         failures.append(f"unknown inventory_status: {inventory['inventory_status']!r}")
     if not isinstance(inventory["operations"], list):
         failures.append("operations must be a list")
@@ -83,14 +94,27 @@ def validate_inventory(inventory, vocab, standins):
         op_id = operation.get("id", where)
         where = f"operation {op_id!r}"
 
-        for key in OP_REQUIRED:
-            if key not in operation:
-                failures.append(f"{where}: missing field {key}")
-        if any(f"{where}: missing" in f for f in failures):
+        missing = [key for key in OP_REQUIRED if key not in operation]
+        if missing:
+            failures.extend(f"{where}: missing field {key}" for key in missing)
             continue
-
-        if not ID_PATTERN.match(operation["id"]):
-            failures.append(f"{where}: id is not kebab-case: {operation['id']!r}")
+        if not isinstance(op_id, str) or not ID_PATTERN.fullmatch(op_id):
+            failures.append(f"{where}: id is not kebab-case")
+            continue
+        if not all(
+            isinstance(operation[key], str) for key in ("name", "stage", "effect", "confidence")
+        ):
+            failures.append(f"{where}: name, stage, effect and confidence must be strings")
+            continue
+        if any(not isinstance(operation[key], bool) for key in ("optional", "deterministic")):
+            failures.append(f"{where}: optional and deterministic must be booleans")
+        if not isinstance(operation["gate"], list) or not all(
+            isinstance(g, str) for g in operation["gate"]
+        ):
+            failures.append(f"{where}: gate must be a list of gate IDs")
+            continue
+        if not isinstance(operation.get("credentials", []), list):
+            failures.append(f"{where}: credentials must be a list")
         if operation["id"] in seen_ids:
             failures.append(f"{where}: duplicate id")
         seen_ids.add(operation["id"])
@@ -107,11 +131,15 @@ def validate_inventory(inventory, vocab, standins):
                 failures.append(f"{where}: unknown gate {gate!r}")
         if operation["gate"] and "gate_confidence" not in operation:
             failures.append(f"{where}: gates declared but no gate_confidence")
-        if operation.get("gate_confidence") and operation["gate_confidence"] not in CONFIDENCE:
+        if operation.get("gate_confidence") and operation["gate_confidence"] not in tuple(
+            CONFIDENCE
+        ):
             failures.append(f"{where}: unknown gate_confidence {operation['gate_confidence']!r}")
 
         if not isinstance(operation["requires"], list) or not operation["requires"]:
             failures.append(f"{where}: requires must be a non-empty list")
+        elif not all(isinstance(cap, str) for cap in operation["requires"]):
+            failures.append(f"{where}: requires must contain capability IDs")
         else:
             try:
                 vocab.validate(operation["requires"], where)
@@ -123,9 +151,14 @@ def validate_inventory(inventory, vocab, standins):
             failures.append(f"{where}: evidence must be a non-empty list")
         else:
             for item in evidence:
-                if item.get("source") not in EVIDENCE_SOURCES:
+                if not isinstance(item, dict):
+                    failures.append(f"{where}: evidence entry must be an object")
+                    continue
+                if item.get("source") not in tuple(EVIDENCE_SOURCES):
                     failures.append(f"{where}: unknown evidence source {item.get('source')!r}")
-                if not item.get("loc"):
+                if "detail" in item and not isinstance(item["detail"], str):
+                    failures.append(f"{where}: evidence detail must be a string")
+                if not isinstance(item.get("loc"), str) or not item["loc"]:
                     failures.append(f"{where}: evidence entry missing loc")
 
         standin = operation.get("stand_in")
@@ -142,7 +175,7 @@ def validate_inventory(inventory, vocab, standins):
                     failures.append(str(exc))
 
         trigger = operation.get("trigger")
-        if trigger is not None and trigger not in TRIGGERS:
+        if trigger is not None and trigger not in tuple(TRIGGERS):
             failures.append(f"{where}: unknown trigger {trigger!r}")
 
     return failures

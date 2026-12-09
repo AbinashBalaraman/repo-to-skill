@@ -12,6 +12,7 @@ a large amount of untested code. If the emitter ever emits richer frontmatter, t
 parser must grow with it -- it fails loudly rather than guessing.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -60,7 +61,14 @@ def parse_frontmatter(text):
 
         key, _, value = stripped.partition(":")
         key = key.strip()
-        value = value.strip().strip('"').strip("'")
+        value = value.strip()
+        if value.startswith('"'):
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                raise FrontmatterError(f"line {offset}: invalid double-quoted scalar") from exc
+        else:
+            value = value.strip("'")
 
         if indented:
             if current_map is None:
@@ -178,7 +186,7 @@ def validate_skill(skill_dir, max_lines=None, max_tokens=None):
             if depth > 1:
                 failures.append(
                     f"references/{path.relative_to(references).as_posix()} is nested "
-                    f"{depth} levels deep; the spec allows one"
+                    f"{depth} levels deep; the r2s package layout expects one"
                 )
 
     # --- nothing unexpected at the top level
@@ -186,7 +194,7 @@ def validate_skill(skill_dir, max_lines=None, max_tokens=None):
     for entry in sorted(skill_dir.iterdir()):
         if entry.name not in allowed_top:
             failures.append(
-                f"unexpected entry {entry.name!r} at the skill root; the spec allows "
+                f"unexpected entry {entry.name!r} at the skill root; the r2s package layout allows "
                 f"{sorted(allowed_top)}"
             )
 
