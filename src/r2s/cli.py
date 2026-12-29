@@ -8,6 +8,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import __version__, config
 from . import execute as execute_mod
@@ -16,7 +17,7 @@ from .capability import invariants, report, router
 from .capability import profiles as profiles_mod
 from .capability.profiles import ProfileError
 from .capability.vocab import CapabilityVocab, StandinCatalog, VocabError
-from .emit import EmitError, emit_skill
+from .emit import EmitError, emit_skill, preview_skill
 from .extract import catalog as catalog_mod
 from .extract import effects as effects_mod
 from .extract import gapfill as gapfill_mod
@@ -27,7 +28,6 @@ from .source.local import SourceError, detect_git_meta, fetch_git, resolve_local
 from .util.io import dump_json, load_json, write_text
 from .validate import schema as schema_mod
 from .validate import secrets as secrets_mod
-from .validate import spec as spec_mod
 
 
 def _context():
@@ -79,26 +79,42 @@ def cmd_extract(args):
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.url:
-        root = fetch_git(args.url, sha=args.sha, dest=out_dir / "_src")
-        source = {
-            "kind": "git",
-            "url": args.url,
-            "sha": args.sha,
-            "subdir": args.subdir,
-            "license": None,
-        }
-    else:
-        root = resolve_local(args.path or ".")
-        url, sha = detect_git_meta(root)
-        source = {
-            "kind": "local",
-            "url": url,
-            "sha": args.sha or sha,
-            "subdir": args.subdir,
-            "license": None,
-        }
+        if args.path:
+            raise SourceError("choose a local path or --url, not both")
+        with TemporaryDirectory(prefix=".r2s-source-", dir=out_dir) as temporary:
+            root = fetch_git(args.url, sha=args.sha, dest=Path(temporary) / "repo")
+            _, sha = detect_git_meta(root)
+            if not sha:
+                raise SourceError("could not identify the checked-out commit")
+            return _extract_at(
+                args,
+                out_dir,
+                root,
+                "git",
+                args.url,
+                sha,
+                vocab,
+                standins,
+                providers,
+                effects_catalog,
+            )
+    root = resolve_local(args.path or ".")
+    if args.sha:
+        raise SourceError(
+            "--sha pins a --url checkout; a local working tree may contain uncommitted edits"
+        )
+    url, sha = detect_git_meta(root)
+    return _extract_at(
+        args, out_dir, root, "local", url, sha, vocab, standins, providers, effects_catalog
+    )
 
-    snapshot = build_snapshot(root, subdir=args.subdir)
+
+def _extract_at(args, out_dir, root, kind, url, sha, vocab, standins, providers, effects_catalog):
+    source = {"kind": kind, "url": url, "sha": sha, "subdir": args.subdir, "license": None}
+    try:
+        snapshot = build_snapshot(root, subdir=args.subdir, exclude_dir=out_dir)
+    except ValueError as exc:
+        raise SourceError(str(exc)) from exc
     print(f"scanned {len(snapshot)} files under {root}")
     if snapshot.truncated:
         print(f"WARNING: scan truncated ({snapshot.skipped_reason})")
@@ -138,11 +154,17 @@ def cmd_extract(args):
         for reason in verdict.reasons:
             print(f"  - {reason}")
 
-    # merge with a previous reviewed inventory where one exists
+    # Keep the machine's original observations, not the reviewer's edits, as
+    # the baseline against which the next extraction is compared.
+    review_mod.stamp_baseline(draft, root, snapshot.root)
     previous_path = out_dir / config.INVENTORY_NAME
     changes = []
     if previous_path.exists():
-        draft, changes = review_mod.merge_reviewed(draft, load_json(previous_path))
+        previous = load_json(previous_path)
+        if schema_mod.validate_inventory(previous, vocab, standins):
+            changes = ["Previous inventory is invalid; no review decisions were carried forward."]
+        else:
+            draft, changes = review_mod.merge_reviewed(draft, previous)
 
     draft_path = dump_json(out_dir / config.DRAFT_NAME, draft)
     review_text = review_mod.build_review(draft, warnings)
@@ -161,7 +183,49 @@ def cmd_extract(args):
             print(f"  - {failure}")
         return 1
     print("SCHEMA: OK")
-    print("\nNext: review the draft, edit it into inventory.json, then run `r2s convert`.")
+    print("\nNext: inspect the draft and run `r2s review <draft>`, then `r2s convert`.")
+    return 0
+
+
+def cmd_review(args):
+    """Confirm each inferred operation before writing a separate reviewed inventory."""
+    vocab, standins, _ = _context()
+    source = Path(args.draft)
+    target = Path(args.out) if args.out else source.with_name(config.INVENTORY_NAME)
+    draft = load_json(source)
+    failures = schema_mod.validate_inventory(draft, vocab, standins)
+    if failures or draft["inventory_status"] != "draft":
+        print("Review requires a valid draft inventory.", file=sys.stderr)
+        for failure in failures:
+            print("  - " + failure, file=sys.stderr)
+        return 1
+    if target.exists() or target.is_symlink():
+        print("Destination exists; choose a new --out. Nothing changed.", file=sys.stderr)
+        return 2
+    operations = draft["operations"]
+    if not operations:
+        print("No operations to confirm; no reviewed inventory written.", file=sys.stderr)
+        return 1
+    print("Review the extracted evidence against the source. This does not execute anything.")
+    print("Input is quoted as data. To correct an inference, stop, edit the draft, and restart.")
+    # Include warnings and source identity but never print raw terminal control sequences.
+    for key in ("source", "diagnostics", "extraction"):
+        print(f"{key}: {json.dumps(draft.get(key), ensure_ascii=True, sort_keys=True)}")
+    for idx, op in enumerate(operations, start=1):
+        print(f"Operation {idx}/{len(operations)}")
+        print(json.dumps(op, ensure_ascii=True, indent=2, sort_keys=True))
+        print("Enter this operation's ID to confirm it, or press Enter to stop:", flush=True)
+        decision = sys.stdin.readline().strip()
+        if not decision or decision != op["id"]:
+            print("Review stopped; no reviewed inventory written.", file=sys.stderr)
+            return 1
+    reviewed = {**draft, "inventory_status": "reviewed"}
+    # Exclusive creation also prevents a race with another reviewer.
+    payload = json.dumps(reviewed, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("x", encoding="utf-8", newline="\n") as dest:
+        dest.write(payload)
+    print(f"Reviewed {len(operations)} operations; wrote {target}.")
     return 0
 
 
@@ -180,35 +244,20 @@ def cmd_convert(args):
         print("inventory_status is 'draft'. Review it first, or pass --accept-unreviewed.")
         return 1
 
-    if args.accept_unreviewed and inventory["inventory_status"] == "draft":
-        inventory = dict(inventory)
-        inventory["inventory_status"] = "accepted-unreviewed"
-
+    if args.all and args.json_out:
+        print("--json-out is for one profile; use --all --reports-dir DIR", file=sys.stderr)
+        return 2
     selected = sorted(profiles) if args.all else [args.profile]
-    warnings = []
     failed_any = False
 
     for pid in selected:
         profile = profiles_mod.get_profile(profiles, pid)
         expiry = profiles_mod.check_expiry(profile)
-        if expiry:
-            warnings.append(expiry)
-
-        rows = router.resolve(inventory["operations"], profile, vocab, standins)
-        summary = router.summarise(rows)
-        failures = invariants.verify(inventory["operations"], rows, profile)
-        if failures:
-            failed_any = True
-
-        built = report.build_report(inventory, profile, rows, summary, failures, warnings)
-        print(report.render_report_text(built))
-
-        if args.json_out:
-            dump_json(Path(args.json_out), built)
+        warnings = [expiry] if expiry else []
 
         if args.emit:
             try:
-                skill_dir, _, emit_warnings = emit_skill(
+                skill_dir, built, emit_warnings = emit_skill(
                     inventory,
                     profile,
                     Path(args.emit),
@@ -217,32 +266,51 @@ def cmd_convert(args):
                     accept_unreviewed=args.accept_unreviewed,
                 )
             except EmitError as exc:
-                print(f"\nEMIT: FAIL -- {exc}")
+                print(f"EMIT: FAIL -- {exc}", file=sys.stderr)
                 failed_any = True
                 continue
-            print(f"\nEMITTED: {skill_dir}")
-            for warning in emit_warnings:
-                print(f"  WARNING: {warning}")
-
-            # Validate what we just wrote, rather than trusting the writer.
-            spec_failures = spec_mod.validate_skill(skill_dir)
-            profile_failures = spec_mod.validate_profile_declaration(
-                (skill_dir / "SKILL.md").read_text(encoding="utf-8")
-            )
-            leaks = secrets_mod.scan_directory(skill_dir)
-            if spec_failures or profile_failures or leaks:
+            built["warnings"] = [*warnings, *emit_warnings]
+            print(f"EMITTED: {skill_dir}")
+            print("  spec: OK   profile declared: OK   secret scan: clean")
+        else:
+            routed = inventory
+            if inventory["inventory_status"] == "draft":
+                routed = {**inventory, "inventory_status": "accepted-unreviewed"}
+            rows = router.resolve(routed["operations"], profile, vocab, standins)
+            summary = router.summarise(rows)
+            failures = invariants.verify(routed["operations"], rows, profile)
+            if failures:
                 failed_any = True
-                for failure in spec_failures:
-                    print(f"  SPEC: {failure}")
-                for failure in profile_failures:
-                    print(f"  PROFILE: {failure}")
-                for leak in leaks:
-                    print(f"  LEAK: {leak}")
-            else:
-                print("  spec: OK   profile declared: OK   secret scan: clean")
+            built = report.build_report(routed, profile, rows, summary, failures, warnings)
+
+        print(report.render_report_text(built))
+        if args.json_out:
+            dump_json(Path(args.json_out), built)
+        elif args.reports_dir:
+            dump_json(Path(args.reports_dir) / f"{profile.id}.json", built)
 
     # Non-zero exit when an invariant fails, so CI and shell callers can gate on it.
     return 1 if failed_any else 0
+
+
+def cmd_preview(args):
+    vocab, standins, profiles = _context()
+    inventory = load_json(args.inventory)
+    profile = profiles_mod.get_profile(profiles, args.profile)
+    result = preview_skill(inventory, profile, vocab, standins, args.accept_unreviewed)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"{result['skill']} ({result['inventory_status']}, {result['operations']} operations)"
+        )
+        print("Bindings: " + ", ".join(f"{k}: {v}" for k, v in sorted(result["bindings"].items())))
+        print("Gates: " + (", ".join(result["gates"]) or "none"))
+        print("Gates deferred to human review: " + (", ".join(result["deferred_gates"]) or "none"))
+        for entry in result["files"]:
+            print(f"  {entry['sha256']}  {entry['bytes']:>7} bytes  {entry['path']}")
+        print("Validated locally. No package installed; no operation executed.")
+    return 0
 
 
 def cmd_scan(args):
@@ -489,6 +557,13 @@ def build_parser():
     )
     p.set_defaults(func=cmd_extract)
 
+    p = sub.add_parser(
+        "review", help="confirm each draft operation and save a separate reviewed inventory"
+    )
+    p.add_argument("draft")
+    p.add_argument("--out", help="new output path (default: inventory.json next to the draft)")
+    p.set_defaults(func=cmd_review)
+
     p = sub.add_parser("convert", help="route a reviewed inventory against a harness profile")
     p.add_argument("inventory")
     p.add_argument("--profile", default="bare")
@@ -498,13 +573,26 @@ def build_parser():
         action="store_true",
         help="route a draft; the skill will be stamped unreviewed",
     )
-    p.add_argument("--json-out", help="write the full report as JSON")
+    reports = p.add_mutually_exclusive_group()
+    reports.add_argument("--json-out", help="write a single profile's report as JSON")
+    reports.add_argument(
+        "--reports-dir", metavar="DIR", help="one <profile>.json report per selected harness"
+    )
     p.add_argument(
         "--emit",
         metavar="DIR",
         help="write an Agent Skills package into DIR, one skill per profile",
     )
     p.set_defaults(func=cmd_convert)
+
+    p = sub.add_parser("preview", help="check a local inventory's package without installing it")
+    p.add_argument("inventory")
+    p.add_argument("--profile", default="bare")
+    p.add_argument("--json", action="store_true", help="print a machine-readable file manifest")
+    p.add_argument(
+        "--accept-unreviewed", action="store_true", help="preview an explicitly marked draft"
+    )
+    p.set_defaults(func=cmd_preview)
 
     p = sub.add_parser("scan", help="scan an emitted skill for leaked credentials (L3)")
     p.add_argument("path", help="skill directory to scan")
@@ -556,7 +644,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (VocabError, SourceError, ProfileError) as exc:
+    except EmitError as exc:
+        print(f"package check failed: {exc}", file=sys.stderr)
+        return 1
+    except (
+        OSError,
+        json.JSONDecodeError,
+        UnicodeError,
+        VocabError,
+        SourceError,
+        ProfileError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

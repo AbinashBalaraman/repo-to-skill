@@ -3,6 +3,7 @@
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Git transports we are willing to hand to the git binary. An allowlist rather than a
 # denylist: a URL is user-supplied and goes straight to a subprocess argument list.
@@ -23,10 +24,34 @@ class SourceError(Exception):
     pass
 
 
+def safe_metadata_url(url):
+    """URLs carried through inventory, diagnostics and YAML must be safe to display."""
+    if not url:
+        return True
+    if not isinstance(url, str) or not all(ch.isprintable() for ch in url):
+        return False
+    if "://" not in url:
+        return True  # local path or Git's scp-style host:path syntax
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return not (
+        parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or (parsed.scheme in ("http", "https") and parsed.username is not None)
+    )
+
+
 def validate_git_url(url):
     """Reject anything that could be read as a git option or a shell payload."""
     if not url or not isinstance(url, str):
         raise SourceError("empty git URL")
+    if not safe_metadata_url(url):
+        raise SourceError(
+            "use a plain source URL without credentials, query, fragment or control characters"
+        )
     if url.startswith("-"):
         raise SourceError(
             f"refusing a URL beginning with '-': it would be parsed as a git option ({url!r})"
@@ -42,7 +67,7 @@ def validate_git_url(url):
 def validate_sha(sha):
     if sha is None:
         return None
-    if not _SHA.match(sha):
+    if not _SHA.fullmatch(sha):
         raise SourceError(f"not a valid commit SHA: {sha!r}")
     return sha
 
@@ -69,8 +94,15 @@ def fetch_git(url, sha=None, dest=None):
     _run(cmd)
 
     if sha:
-        _run(["git", "-C", str(dest), "fetch", "--depth", "1", "--", "origin", sha])
-        _run(["git", "-C", str(dest), "checkout", "--detach", "--", sha])
+        # A short object name is resolvable only if the shallow clone has it.
+        # Servers generally require a full object ID to fetch a historical commit.
+        if len(sha) == 40:
+            _run(["git", "-C", str(dest), "fetch", "--depth", "1", "origin", sha])
+        resolved = _run(["git", "-C", str(dest), "rev-parse", "--verify", f"{sha}^{{commit}}"])
+        oid = resolved.stdout.strip()
+        if not _SHA.fullmatch(oid) or not oid.lower().startswith(sha.lower()):
+            raise SourceError("the requested revision could not be verified")
+        _run(["git", "-C", str(dest), "checkout", "--detach", oid, "--"])
 
     return dest
 
@@ -85,7 +117,7 @@ def resolve_local(path):
 
 
 def detect_git_meta(path):
-    """Return (url, sha, license) for a local checkout, where discoverable."""
+    """Return (url, sha) for a local checkout, where discoverable."""
     url = sha = None
     try:
         url = (
@@ -108,7 +140,7 @@ def detect_git_meta(path):
         )
     except (OSError, subprocess.SubprocessError):
         pass
-    return url, sha
+    return url if safe_metadata_url(url) else None, sha if sha and _SHA.fullmatch(sha) else None
 
 
 def _run(cmd):

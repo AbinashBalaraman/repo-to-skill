@@ -6,14 +6,18 @@ list) lives one level down in `references/`. What stays here is what a reader ne
 before doing anything: what this skill assumes, what it will do, and where it will stop.
 """
 
+import json
+
 from .. import config
+from ..extract.phases import PHASES
+from ..util.io import slugify
 
 BINDING_ORDER = ("native", "mcp", "script", "ask-user", "drop")
 
 
 def _describe(inventory, profile, summary):
     source = inventory.get("source") or {}
-    where = source.get("url") or "a local repository"
+    where = _source_label(source) if source.get("url") else "a local repository"
     total = summary["operations"]
     return (
         f"Operate {where} through its {total} extracted operations, each resolved "
@@ -36,27 +40,30 @@ def _compatibility(inventory, profile):
 
 def _frontmatter(name, inventory, profile, summary):
     source = inventory.get("source") or {}
+    # JSON double-quoted strings are YAML scalars too. Keep source metadata
+    # on a single line and preserve string types for numeric-looking SHAs.
+    quoted = json.dumps
     lines = [
         "---",
         f"name: {name}",
-        f"description: {_describe(inventory, profile, summary)}",
+        f"description: {quoted(_describe(inventory, profile, summary))}",
         "license: MIT",
-        f"compatibility: {_compatibility(inventory, profile)}",
+        f"compatibility: {quoted(_compatibility(inventory, profile))}",
         "metadata:",
-        f"  repo_class: {inventory.get('repo_class', 'unknown')}",
-        f"  profile: {profile.id}",
-        f"  inventory_status: {inventory.get('inventory_status', 'unknown')}",
-        f"  converter_version: {config.CONVERTER_VERSION}",
+        f"  repo_class: {quoted(inventory.get('repo_class', 'unknown'))}",
+        f"  profile: {quoted(profile.id)}",
+        f"  inventory_status: {quoted(inventory.get('inventory_status', 'unknown'))}",
+        f"  converter_version: {quoted(config.CONVERTER_VERSION)}",
     ]
     if source.get("url"):
-        lines.append(f"  source: {source['url']}")
+        lines.append(f"  source: {quoted(source['url'])}")
     if source.get("sha"):
-        lines.append(f"  source_sha: {source['sha']}")
+        lines.append(f"  source_sha: {quoted(source['sha'])}")
     lines.append("---")
     return "\n".join(lines)
 
 
-def _profile_block(profile, summary, rows):
+def _profile_block(profile, summary, rows, *, compact=False):
     """The first thing in the body. Non-negotiable: see the module docstring."""
     native = [r for r in rows if r["binding"] == "native"]
     mcp = [r for r in rows if r["binding"] == "mcp"]
@@ -82,7 +89,11 @@ def _profile_block(profile, summary, rows):
     if summary["all_required_operations_executable"]:
         lines.append("Every required operation is executable on this harness.")
     else:
-        halts = ", ".join(f"`{h}`" for h in summary["halted"]) or "none"
+        halts = (
+            f"{len(summary['halted'])} required operations (see `references/blocked.md`)"
+            if compact
+            else ", ".join(f"`{h}`" for h in summary["halted"]) or "none"
+        )
         lines.append(
             f"**This harness cannot complete the pipeline unattended.** It stops for "
             f"human input at: {halts}."
@@ -104,7 +115,10 @@ def _pipeline_table(rows):
         "| # | Operation | Phase | Effect | Binding | Gates | Confidence |",
         "|---|---|---|---|---|---|---|",
     ]
-    for index, row in enumerate(sorted(rows, key=lambda r: (r["stage"], r["id"])), start=1):
+    # Phases describe a lifecycle, not a discovered dependency order.
+    for index, row in enumerate(
+        sorted(rows, key=lambda r: (PHASES.index(r["stage"]), r["id"])), start=1
+    ):
         gates = ", ".join(row["gates"])
         if not gates and row["deferred_gates"]:
             gates = f"deferred: {', '.join(row['deferred_gates'])}"
@@ -236,9 +250,8 @@ def render(inventory, profile, rows, summary, warnings=None):
     """Return (frontmatter, body). The caller joins them with a blank line."""
     warnings = warnings or []
     source = inventory.get("source") or {}
-    stem = (source.get("url") or "repository").rstrip("/").removesuffix(".git")
-    title = stem.rsplit("/", 1)[-1] or "repository"
-    name = _skill_name_from(profile, inventory)
+    title = _source_label(source)
+    name = package_name(inventory, profile)
 
     body = []
     body.append(f"# {title} — capability skill")
@@ -255,17 +268,42 @@ def render(inventory, profile, rows, summary, warnings=None):
     body.extend(_gates_block(rows, summary))
     body.extend(_references_block(summary))
 
+    text = "\n".join(body).strip()
+    if len(body) > config.SKILL_MAX_LINES or len(text) // 4 > config.SKILL_MAX_TOKENS:
+        # The format recommends moving detail into resources, not dropping
+        # operations or refusing an otherwise valid large inventory.
+        compact = [f"# {title} — capability skill", "", f"{len(rows)} operations mapped.", ""]
+        compact.extend(_profile_block(profile, summary, rows, compact=True))
+        if inventory.get("inventory_status") == "accepted-unreviewed":
+            compact += ["**UNREVIEWED:** no human has confirmed these operations or bindings.", ""]
+        compact += [
+            "## Using the operation index",
+            "",
+            "Read the matching operation in [bindings](references/bindings.md) before acting. "
+            "Phase labels group related work; they are not a verified execution sequence.",
+            "Read its [gate decisions](references/gates.md) and stop at any deferred or "
+            "unsatisfied gate. A binding is not permission to act.",
+            f"Enforced gate classes: {', '.join(summary['gates']) or 'none'}. "
+            f"Deferred gate classes: {', '.join(summary['deferred_gates']) or 'none'}.",
+            "For ask-user bindings use [blocked questions](references/blocked.md); "
+            "for stand-ins read [degradation](references/degradation.md). "
+            "Dropped operations are not performed.",
+            "",
+        ]
+        text = "\n".join(compact).strip()
     frontmatter = _frontmatter(name, inventory, profile, summary)
-    return frontmatter, "\n".join(body).strip()
+    return frontmatter, text
 
 
-def _skill_name_from(profile, inventory):
-    from ..util.io import slugify
-
-    source = inventory.get("source") or {}
+def _source_label(source):
     url = source.get("url") or ""
-    stem = url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1] if url else "repo"
-    base = slugify(f"{stem}-skill")[:40].strip("-") or "repo-skill"
+    stem = url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+    # Keep prose and folder names independent of arbitrary source URL markup.
+    return slugify(stem.encode("ascii", "ignore").decode())[:40].strip("-") or "repo"
+
+
+def package_name(inventory, profile):
+    base = f"{_source_label(inventory.get('source') or {})}-skill"[:40].strip("-")
     profile_part = slugify(profile.id)[:16].strip("-")
     name = f"{base}-{profile_part}" if profile_part else base
     return name[: config.NAME_MAX_CHARS].strip("-")

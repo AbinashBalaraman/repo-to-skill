@@ -76,15 +76,22 @@ extracted inventory is true. Check for the things extraction cannot know:
 - **Stand-ins.** If an operation is degraded to a stand-in, confirm the stand-in is
   honest for this repo.
 
-Then edit `inventory.draft.json` into `inventory.json` and set
+A human reviewer can also run `r2s review r2s-out/inventory.draft.json` after
+correcting inferences. It requires the exact ID of each operation after displaying
+its evidence; Enter or EOF stops without writing a reviewed file. Do not script
+confirmations in place of the human review.
+
+Alternatively, edit `inventory.draft.json` into `inventory.json` and set
 `"inventory_status": "reviewed"`. Keep the draft; it is the record of what the
-converter said before you changed it.
+converter said before you changed it. Keep its `review_baseline` unchanged so a
+later extraction can detect evidence or behavior changes, even at the same line number.
 
 ### 3. Convert — route the reviewed inventory
 
 ```bash
 r2s convert r2s-out/inventory.json --profile bare     # one harness
-r2s convert r2s-out/inventory.json --all              # every profile
+r2s convert r2s-out/inventory.json --all --reports-dir r2s-out/reports # one report per profile
+r2s preview r2s-out/inventory.json --profile bare      # validates without installing
 r2s convert r2s-out/inventory.json --profile bare --json-out r2s-out/report.json
 ```
 

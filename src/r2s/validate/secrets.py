@@ -108,7 +108,7 @@ def scan_text(text, path="<string>"):
     return findings
 
 
-def scan_directory(root, suffixes=TEXT_SUFFIXES):
+def scan_directory(root, suffixes=TEXT_SUFFIXES, *, strict=False):
     """Scan every text file under a directory. Deterministic order."""
     root = Path(root)
     if not root.exists():
@@ -121,6 +121,8 @@ def scan_directory(root, suffixes=TEXT_SUFFIXES):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            if strict:
+                raise
             continue
         rel = path.relative_to(root).as_posix()
         findings.extend(scan_text(text, rel))
