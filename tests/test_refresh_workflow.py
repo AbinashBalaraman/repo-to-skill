@@ -111,6 +111,15 @@ class RefreshWorkflow(unittest.TestCase):
             self.cli("extract", str(self.repo), "--sha", "abc1234", "--out", str(out)).returncode, 0
         )
 
+    def test_equivalent_scan_paths_share_a_baseline_but_outside_paths_are_rejected(self):
+        draft = {"source": {"kind": "local"}, "operations": []}
+        stamp_baseline(draft, self.repo, self.repo)
+        expected = draft["review_baseline"]
+        stamp_baseline(draft, self.repo, self.repo / ".." / self.repo.name)
+        self.assertEqual(draft["review_baseline"], expected)
+        with self.assertRaises(ValueError):
+            stamp_baseline(draft, self.repo, self.repo / "..")
+
     def test_stale_edits_same_line_different_facts_and_unrelated_reviews(self):
         draft = json.loads(REVIEWED.read_bytes())
         draft["inventory_status"] = "draft"

@@ -1,4 +1,5 @@
 """End-to-end confirmation at the CLI boundary; no repository code is executed."""
+
 import json
 import subprocess
 import sys
@@ -6,7 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/agent-system/youtube-automation/expected/inventory.json"
+FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures/agent-system/youtube-automation/expected/inventory.json"
+)
 
 
 class ReviewCliTest(unittest.TestCase):
@@ -26,9 +30,14 @@ class ReviewCliTest(unittest.TestCase):
             ids = "".join(op["id"] + "\n" for op in draft["operations"])
             r = subprocess.run(command, input=ids, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(json.loads(output.read_text()), {**draft, "inventory_status": "reviewed"})
+            self.assertEqual(
+                json.loads(output.read_text()), {**draft, "inventory_status": "reviewed"}
+            )
             self.assertEqual(json.loads(draft_path.read_text()), draft)
-            r = subprocess.run([sys.executable, "-m", "r2s.cli", "preview", str(output), "--profile", "bare"], capture_output=True)
+            r = subprocess.run(
+                [sys.executable, "-m", "r2s.cli", "preview", str(output), "--profile", "bare"],
+                capture_output=True,
+            )
             self.assertEqual(r.returncode, 0, r.stderr)
             output.write_text("keep this review")
             r = subprocess.run(command, input=ids, capture_output=True, text=True)

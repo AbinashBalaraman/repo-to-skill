@@ -129,8 +129,9 @@ def stamp_baseline(draft, root, scanned_root):
     Hashes are change detectors, not signatures or reviewer authentication.
     """
     source = draft["source"]
-    identity = source["url"] if source["kind"] == "git" else str(Path(root).resolve())
-    subdir = Path(scanned_root).relative_to(Path(root).resolve()).as_posix()
+    resolved_root = Path(root).resolve()
+    identity = source["url"] if source["kind"] == "git" else str(resolved_root)
+    subdir = Path(scanned_root).resolve().relative_to(resolved_root).as_posix()
     draft["review_baseline"] = {
         "version": 1,
         "source_key": _fingerprint([source["kind"], identity, subdir]),

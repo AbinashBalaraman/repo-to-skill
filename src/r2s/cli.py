@@ -557,7 +557,9 @@ def build_parser():
     )
     p.set_defaults(func=cmd_extract)
 
-    p = sub.add_parser("review", help="confirm each draft operation and save a separate reviewed inventory")
+    p = sub.add_parser(
+        "review", help="confirm each draft operation and save a separate reviewed inventory"
+    )
     p.add_argument("draft")
     p.add_argument("--out", help="new output path (default: inventory.json next to the draft)")
     p.set_defaults(func=cmd_review)
