@@ -51,6 +51,7 @@ r2s standins                          # list stand-ins; which can actually run h
 r2s extract ./some-repo               # profile + extract a draft inventory
 r2s extract --url https://github.com/owner/repo --sha <commit> --out ./out
 
+r2s review out/inventory.draft.json                  # inspect and confirm each operation
 r2s preview out/inventory.json --profile bare       # validate and list files without installing
 r2s convert out/inventory.json --profile bare       # route against one harness
 r2s convert out/inventory.json --all --reports-dir ./reports  # one JSON file per harness
@@ -66,7 +67,7 @@ r2s catalog-lint ./some-repo          # dependencies missing from the catalog
 r2s digest out/inventory.draft.json   # T4: the summary to hand to your own model
 ```
 
-`extract` writes `inventory.draft.json` and `inventory.review.md`. Review the draft, edit it into `inventory.json`, then `convert`. `convert --emit` writes the skill package; `run` then executes it.
+`extract` writes `inventory.draft.json` and `inventory.review.md`. If an inference is wrong, edit the draft first. Run `r2s review out/inventory.draft.json` and confirm each operation by its ID after checking its requirements, gates and evidence against the source. A blank response, mismatch or EOF stops without promoting the draft. The reviewed file is written only after the last confirmation, and existing files are never replaced. Manual JSON review remains supported. `convert --emit` writes the skill package; `run` then executes it.
 
 **The router consumes a reviewed inventory, never a draft.** `extract` is a first-class command rather than a hidden stage precisely so review stays a step you can take.
 
@@ -257,7 +258,7 @@ tests/
 python -m unittest discover -s tests
 ```
 
-251 tests, stdlib only. They cover the vocabulary contract, routing, all seven invariants, schema rejection cases, the effect-matcher false positives that the fixture exposed, phase inference, the emitter contract, the secret scanner, the spec validator, the stand-in executor (including every fail-closed path), the T4 proposals contract, and end-to-end extraction on repos the system has never seen.
+The unit suite uses the Python standard library. They cover the vocabulary contract, routing, all seven invariants, schema rejection cases, the effect-matcher false positives that the fixture exposed, phase inference, the emitter contract, the secret scanner, the spec validator, the stand-in executor (including every fail-closed path), the T4 proposals contract, and end-to-end extraction on repos the system has never seen.
 
 ## What is built, and what is not
 

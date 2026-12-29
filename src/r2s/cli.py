@@ -183,7 +183,49 @@ def _extract_at(args, out_dir, root, kind, url, sha, vocab, standins, providers,
             print(f"  - {failure}")
         return 1
     print("SCHEMA: OK")
-    print("\nNext: review the draft, edit it into inventory.json, then run `r2s convert`.")
+    print("\nNext: inspect the draft and run `r2s review <draft>`, then `r2s convert`.")
+    return 0
+
+
+def cmd_review(args):
+    """Confirm each inferred operation before writing a separate reviewed inventory."""
+    vocab, standins, _ = _context()
+    source = Path(args.draft)
+    target = Path(args.out) if args.out else source.with_name(config.INVENTORY_NAME)
+    draft = load_json(source)
+    failures = schema_mod.validate_inventory(draft, vocab, standins)
+    if failures or draft["inventory_status"] != "draft":
+        print("Review requires a valid draft inventory.", file=sys.stderr)
+        for failure in failures:
+            print("  - " + failure, file=sys.stderr)
+        return 1
+    if target.exists() or target.is_symlink():
+        print("Destination exists; choose a new --out. Nothing changed.", file=sys.stderr)
+        return 2
+    operations = draft["operations"]
+    if not operations:
+        print("No operations to confirm; no reviewed inventory written.", file=sys.stderr)
+        return 1
+    print("Review the extracted evidence against the source. This does not execute anything.")
+    print("Input is quoted as data. To correct an inference, stop, edit the draft, and restart.")
+    # Include warnings and source identity but never print raw terminal control sequences.
+    for key in ("source", "diagnostics", "extraction"):
+        print(f"{key}: {json.dumps(draft.get(key), ensure_ascii=True, sort_keys=True)}")
+    for idx, op in enumerate(operations, start=1):
+        print(f"Operation {idx}/{len(operations)}")
+        print(json.dumps(op, ensure_ascii=True, indent=2, sort_keys=True))
+        print("Enter this operation's ID to confirm it, or press Enter to stop:", flush=True)
+        decision = sys.stdin.readline().strip()
+        if not decision or decision != op["id"]:
+            print("Review stopped; no reviewed inventory written.", file=sys.stderr)
+            return 1
+    reviewed = {**draft, "inventory_status": "reviewed"}
+    # Exclusive creation also prevents a race with another reviewer.
+    payload = json.dumps(reviewed, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("x", encoding="utf-8", newline="\n") as dest:
+        dest.write(payload)
+    print(f"Reviewed {len(operations)} operations; wrote {target}.")
     return 0
 
 
@@ -514,6 +556,11 @@ def build_parser():
         ),
     )
     p.set_defaults(func=cmd_extract)
+
+    p = sub.add_parser("review", help="confirm each draft operation and save a separate reviewed inventory")
+    p.add_argument("draft")
+    p.add_argument("--out", help="new output path (default: inventory.json next to the draft)")
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("convert", help="route a reviewed inventory against a harness profile")
     p.add_argument("inventory")
